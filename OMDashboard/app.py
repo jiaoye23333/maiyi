@@ -7,12 +7,14 @@ if _path not in sys.path:
 
 from utils.db_lowfee import init_tables as init_lowfee_tables
 from utils.db_progress import init_tables as init_progress_tables
+from utils.db_dotd import init_tables as init_dotd_tables
 from utils.site_utils import site_selector, get_site
 
 APP_PASSWORD = os.environ.get("OMD_PASSWORD", "yunyingyibu")
 
 init_lowfee_tables()
 init_progress_tables()
+init_dotd_tables()
 
 st.set_page_config(
     page_title="OM Dashboard | 运营工具合集",

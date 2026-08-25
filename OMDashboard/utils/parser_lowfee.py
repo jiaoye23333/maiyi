@@ -430,6 +430,7 @@ def _parse_owners(ws, upload_time):
     col_group = _find_col('小组', 'GROUP')
     col_cat = _find_col('分类', '大类')    # 分类 / 产品大类
     col_sub = _find_col('品线', '细类')    # 品线 / 产品细类
+    col_clearance = _find_col('清仓', '清货')  # 清仓标记（可选列）
     # 回退到旧硬编码列
     if col_asin is None: col_asin = 5
     if col_sku is None: col_sku = 6
@@ -455,6 +456,7 @@ def _parse_owners(ws, upload_time):
             'product_subcategory': str(ws.cell(row=r, column=col_sub).value or ''),
             'owner': str(ws.cell(row=r, column=col_owner).value or '').strip(),
             'group_name': str(ws.cell(row=r, column=col_group).value or '').strip(),
+            'clearance': str(ws.cell(row=r, column=col_clearance).value or '').strip() if col_clearance else '',
             'upload_time': upload_time,
         })
     return items

@@ -168,6 +168,7 @@ if upload_progress is not None:
                         'product_category': o.get('product_category', ''),
                         'product_subcategory': o.get('product_subcategory', ''),
                         'group_name': o.get('group_name', ''),
+                        'clearance': o.get('clearance', ''),
                     })
                 lowfee_insert('lowfee_owner', lowfee_owners, site=site)
 

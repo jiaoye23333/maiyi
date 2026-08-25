@@ -177,7 +177,7 @@ for inv in inv_data:
     daily_rate = daily_sales_map.get(sku, 0)
     if daily_rate <= 0: continue  # 无销量数据的SKU跳过
 
-    stock = inv['sellable_stock'] + (inv.get('inbound_receiving', 0) or 0)
+    stock = inv['sellable_stock'] + (inv.get('in_transit', 0) or 0) + (inv.get('inbound_receiving', 0) or 0)
     available_days = round(stock / daily_rate, 1) if stock > 0 else 0
 
     # 获取未来批次
@@ -245,6 +245,7 @@ for inv in inv_data:
     rows.append({
         'SKU': sku, '产品名': cn_name[:30], '负责人': owner, '小组': group, '品线': subcategory,
         '可售库存': inv['sellable_stock'],
+        '转运中': inv.get('in_transit', 0) or 0,
         '入库接收中': inv.get('inbound_receiving', 0) or 0,
         '可用总库存': stock, '日均销量': round(daily_rate, 1),
         '可售天数': available_days,
@@ -350,7 +351,7 @@ else:
     df_f['_name_sort'] = (df_f['产品名'] == '其他').astype(int)
     df_f = df_f.sort_values(['_sort', '_name_sort'])
 
-    show_cols = ['SKU', '产品名', '负责人', '小组', '品线', '可用总库存', '日均销量',
+    show_cols = ['SKU', '产品名', '负责人', '小组', '品线', '可用总库存', '转运中', '入库接收中', '日均销量',
                  '可售天数', '批次1到货', '批次2到货', '批次3到货',
                  '批次1预警', '批次2预警', '批次3预警', '风险等级', '风险说明']
 
@@ -367,6 +368,8 @@ else:
             '日均销量': st.column_config.NumberColumn('日均销量', format="%.1f"),
             '可售天数': st.column_config.NumberColumn('可售天数', format="%.1f"),
             '可用总库存': st.column_config.NumberColumn('可用总库存', format="%d"),
+            '转运中': st.column_config.NumberColumn('转运中', format="%d"),
+            '入库接收中': st.column_config.NumberColumn('接收中', format="%d"),
         }
     )
 
@@ -613,4 +616,4 @@ with col_c2:
         st.plotly_chart(fig2, use_container_width=True)
 
 st.divider()
-st.caption("库存预警 · 基于低库存水平费数据源 · 日均销量=max(30天日均, 7天日均) · 可售天数=可用库存÷日均销量")
+st.caption("库存预警 · 基于低库存水平费数据源 · 日均销量=max(30天日均, 7天日均) · 可用总库存=可售+转运中+入库接收中 · 可售天数=可用总库存÷日均销量")

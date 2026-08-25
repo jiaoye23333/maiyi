@@ -85,11 +85,16 @@ def init_tables():
         asin TEXT, sku TEXT, product_name TEXT,
         owner TEXT DEFAULT '', product_category TEXT DEFAULT '',
         product_subcategory TEXT DEFAULT '', group_name TEXT DEFAULT '',
+        clearance TEXT DEFAULT '',
         site TEXT DEFAULT '',
         upload_time TEXT DEFAULT ''
     )''')
     try:
         c.execute("ALTER TABLE lowfee_owner ADD COLUMN site TEXT DEFAULT ''")
+    except:
+        pass
+    try:
+        c.execute("ALTER TABLE lowfee_owner ADD COLUMN clearance TEXT DEFAULT ''")
     except:
         pass
 

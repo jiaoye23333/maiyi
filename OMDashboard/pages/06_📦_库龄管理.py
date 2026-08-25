@@ -413,8 +413,88 @@ else:
 st.divider()
 
 # =============================
-# 3. 补充Sheet所有列概览（调试用）
+# 4. 清货方案对比（超龄库存）
 # =============================
+st.markdown('<div class="section-title">🧹 清货方案对比（超龄库存）</div>', unsafe_allow_html=True)
+st.caption("针对有超龄库存(>180天，已收/即将收AIS长期仓储费)的SKU，对比三种清货方案哪个更省。参数可按需调整，改完自动重算。")
+
+# ---- 参数设置（可调） ----
+p1, p2, p3 = st.columns(3)
+with p1:
+    removal_fee = st.number_input('移除费($/件)', value=0.97, min_value=0.0, step=0.1, key='q_rm_fee',
+                                  help='移仓换标出库的FBA移除费，标准尺寸约$0.97/件')
+with p2:
+    relist_fee = st.number_input('换标重入头程($/件)', value=1.50, min_value=0.0, step=0.1, key='q_rl_fee',
+                                 help='换标后重新发回FBA的头程物流费')
+with p3:
+    liq_rate = st.slider('清仓计划回收率(批发价%)', 0.0, 0.30, 0.10, 0.01, format='%.0f%%', key='q_liq_rate',
+                         help='亚马逊批量清仓按批发价的约5%~20%回收')
+
+# ---- 计算三种方案 ----
+clr_rows = []
+for _, r in df_f.iterrows():
+    old_qty = int((r['181-270天'] or 0) + (r['271-365天'] or 0) + (r['366-455天'] or 0) + (r['456天+'] or 0))
+    if old_qty <= 0:
+        continue
+    raw = r.get('_raw', {})
+    sold30 = float(pick(raw, 'units-shipped-t30', 'units-shipped-last-30-days') or 0)
+    daily = sold30 / 30.0
+    price = float(r['价格'] or 0)
+    ais = float(r['超龄仓储费(AIS)'] or 0)
+    sellable = int(r['可售数量'] or 0)
+    sellable_old = min(sellable, old_qty)  # 超龄中的可售件数
+
+    weeks_to_clear = (old_qty / daily / 7) if daily > 0 else None
+    # 方案1 继续FBA消耗：按现价卖出超龄可售件 − 未来还要交的AIS
+    keep_net = price * sellable_old - ais
+    # 方案2 移仓换标：按现价卖出 − (移除费+头程)×超龄件
+    move_net = price * sellable_old - (removal_fee + relist_fee) * old_qty
+    # 方案3 批量清仓：售价 × 超龄件 × 回收率
+    liq_net = price * old_qty * liq_rate
+
+    # 推荐逻辑
+    if daily <= 0 or weeks_to_clear is None:
+        rec_key = '清仓'
+    elif weeks_to_clear <= 8:
+        rec_key = '继续'
+    else:
+        rec_key = max([('继续', keep_net), ('换标', move_net), ('清仓', liq_net)], key=lambda x: x[1])[0]
+    rec_map = {'继续': '✅ 继续消耗', '换标': '🔁 移仓换标', '清仓': '🧹 批量清仓'}
+
+    clr_rows.append({
+        'SKU': r['SKU'], '产品名': r['产品名'],
+        '超龄件数': old_qty, '可售': sellable,
+        '日均销量': round(daily, 2), '清完需(周)': round(weeks_to_clear, 1) if weeks_to_clear else '∞',
+        '继续消耗': round(keep_net, 0), '移仓换标': round(move_net, 0), '清仓回款': round(liq_net, 0),
+        '推荐方案': rec_map[rec_key], '_rec': rec_key,
+    })
+
+if clr_rows:
+    df_clr = pd.DataFrame(clr_rows).sort_values('超龄件数', ascending=False)
+    c_q1, c_q2, c_q3, c_q4 = st.columns(4)
+    with c_q1:
+        st.metric("🔴 超龄库存SKU", len(df_clr))
+    with c_q2:
+        st.metric("📦 超龄总件数", int(df_clr['超龄件数'].sum()))
+    with c_q3:
+        st.metric("推荐清仓", int((df_clr['_rec'] == '清仓').sum()))
+    with c_q4:
+        st.metric("推荐继续消耗", int((df_clr['_rec'] == '继续').sum()))
+
+    def _clr_color(v):
+        if '清仓' in str(v): return 'color:#e74c3c;font-weight:700'
+        if '继续' in str(v): return 'color:#2ecc71;font-weight:700'
+        if '换标' in str(v): return 'color:#2563eb;font-weight:700'
+        return ''
+    st.dataframe(
+        df_clr[['SKU', '产品名', '超龄件数', '可售', '日均销量', '清完需(周)',
+                '继续消耗', '移仓换标', '清仓回款', '推荐方案']]
+        .style.map(_clr_color, subset=['推荐方案']),
+        use_container_width=True, hide_index=True
+    )
+    st.caption("净值口径：继续消耗 = 按现价卖出超龄可售件 − 未来AIS长期仓储费；移仓换标 = 按现价卖出 − (移除费+头程)×超龄件；清仓 = 售价×超龄件×回收率。取净值最高的方案；卖不动的直接建议清仓。")
+else:
+    st.success("✅ 当前筛选下无超龄库存(>180天)SKU")
 with st.expander("🔍 补充Sheet已知列名分组", expanded=False):
     st.markdown(f"补充Sheet共 **98** 列，按类别分组如下：")
     st.markdown("**📊 库龄（Inventory Age Buckets）：**")

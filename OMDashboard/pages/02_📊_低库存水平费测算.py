@@ -122,15 +122,30 @@ def _st_df(df, hide_index=True, color_col=None, color_fn=None, tab_id=''):
     for col in cols:
         html.append(f'<th>{col}</th>')
     html.append('</tr></thead><tbody>')
+    has_clearance = '清仓' in cols
     for _, row in data.iterrows():
-        html.append('<tr>')
-        for col in cols:
+        is_clear = has_clearance and str(row['清仓']).strip() == '是'
+        tr_style = ''
+        if is_clear:
+            tr_style = ' style="background-color: #fff1e0;"'
+        html.append(f'<tr{tr_style}>')
+        for ci, col in enumerate(cols):
             val = row[col]
-            style = ''
+            styles = []
+            if is_clear:
+                if col == '清仓':
+                    val = '🚨 清仓'
+                    styles.append('color:#e8590c; font-weight:800;')
+                elif col == 'SKU':
+                    val = f'🚨 {val}'
+                    styles.append('color:#e8590c; font-weight:800;')
+                if ci == 0:
+                    styles.append('border-left:4px solid #e8590c;')
             if col in color_cols and color_fn:
                 s = color_fn(val)
                 if s:
-                    style = f' style="{s}"'
+                    styles.append(s)
+            style = f' style="{" ".join(styles)}"' if styles else ''
             html.append(f'<td{style}>{val}</td>')
         html.append('</tr>')
     html.append('</tbody></table></div>')
@@ -159,6 +174,8 @@ group_map = {}  # SKU → 小组
 owner_map = {}  # SKU → 负责人
 subcat_map = {}  # SKU → 品线
 owner_map_asin = {}  # ASIN → 负责人
+clearance_map = {}   # SKU → 是否清仓
+clearance_map_asin = {}  # ASIN → 是否清仓
 for o in owner_data:
     if o['sku']:
         cn_name = o['product_name'] or ''
@@ -167,8 +184,14 @@ for o in owner_data:
         owner_map[o['sku']] = o['owner'] or owner_map.get(o['sku'], '')
         group_map[o['sku']] = o['group_name'] or group_map.get(o['sku'], '')
         subcat_map[o['sku']] = o['product_subcategory'] or subcat_map.get(o['sku'], '')
+        cl = o.get('clearance', '') or ''
+        if cl:
+            clearance_map[o['sku']] = cl
     if o['asin']:
         owner_map_asin[o['asin']] = o['owner'] or owner_map_asin.get(o['asin'], '')
+        cl = o.get('clearance', '') or ''
+        if cl:
+            clearance_map_asin[o['asin']] = cl
 
 # ===== ASIN → 中文产品名映射 =====
 name_map_by_asin = {}
@@ -239,6 +262,7 @@ for inv in inv_data:
     owner = owner_map.get(sku, '') or owner_map_asin.get(asin, '')
     group = group_map.get(sku, '')
     subcat = subcat_map.get(sku, '')
+    clearance = clearance_map.get(sku, '') or clearance_map_asin.get(asin, '') or ''
     if cn_name == '其他':
         owner = '其他'
         group = '其他'
@@ -273,6 +297,7 @@ for inv in inv_data:
 
     # --- 库存 ---
     sellable_qty = int(float(sup.get('available', 0) or 0))
+    fc_transfer = int(pick(sup, 'fc-transfer', 'FC transfer') or 0)   # 转运中（已到亚马逊，在FC间转运）
     reserved_qty = int(float(sup.get('Total Reserved Quantity', 0) or 0))
     sup_inbound_working = int(float(sup.get('inbound-working', 0) or 0))
     sup_inbound_shipped = int(float(sup.get('inbound-shipped', 0) or 0))
@@ -307,8 +332,8 @@ for inv in inv_data:
     inbound_receiving = sup_inbound_received
     fba_in_transit = sup_inbound_shipped + sup_inbound_working + inbound_receiving
 
-    # 可用总库存
-    total_available = sellable_qty + inbound_receiving
+    # 可用总库存 = 可售 + 转运中 + 入库接收中（转运中/接收中均已到亚马逊）
+    total_available = sellable_qty + fc_transfer + inbound_receiving
 
     # 过去30/90天售出件数
     sup_sold_30 = int(sold_30)
@@ -379,7 +404,9 @@ for inv in inv_data:
     rows.append({
         'ASIN': asin, 'SKU': sku, '产品名': cn_name[:40],
         '负责人': owner, '小组': group, '品线': subcat, '站点': site,
+        '清仓': clearance,
         '可售库存': sellable_qty,
+        '转运中': fc_transfer,
         '入库接收中': inbound_receiving,
         '可用总库存': total_available,
         '物流在途': log_in_transit, 'FBA在途': fba_in_transit, '总在途': total_in_transit,
@@ -566,7 +593,7 @@ with st.expander("🔍 数据源诊断", expanded=False):
 with st.expander("📖 逻辑说明 & 费率表", expanded=False):
     st.markdown("""
 **低库存费判断：** BOTH T30 AND T90 供货天数 < 28天 → 收费。  
-**数据来源：** 补充Sheet的 `Short/Long term historical days of supply`、`units-shipped-t30`、`available` 等列。
+**数据来源：** 补充Sheet的 `Short/Long term historical days of supply`、`units-shipped-t30`、`available`、`fc-transfer` 等列。
 
 | 尺寸分段 | 发货重量 | 0-14天 | 14-21天 | 21-28天 |
 |---|---|---|---|---|
@@ -580,7 +607,7 @@ with st.expander("📖 逻辑说明 & 费率表", expanded=False):
 
 **📦 前瞻预警补货计算逻辑：**
 - **目标**：将 T30 供货天数提升至 **45天**（安全水位，远高于28天收费红线）
-- **公式**：`补货量 = max(0, 45×日均销量 - 当前可售库存 - 30天内在途数量)`
+- **公式**：`补货量 = max(0, 45×日均销量 - 可用总库存(可售+转运中+接收) - 30天内在途数量)`
 - **在途保障判断**：30天内有到货批次，且到货后 T30 ≥ 28 天 → 有在途保障
 - **30天内在途**：取物流追踪表中未来30天内预计到货的批次数量合计
 - 补货量已扣除在途数量，避免重复补货
@@ -593,9 +620,9 @@ st.markdown('<hr style="margin:6px 0;border:0;border-top:1px solid #e0e0e0">', u
 # =============================
 st.markdown('<div class="section-title">⚠️ 预警列表</div>', unsafe_allow_html=True)
 
-charge_cols = ['SKU', '产品名', '负责人', '可售库存', '日均销量',
+charge_cols = ['SKU', '产品名', '负责人', '可售库存', '转运中', '日均销量',
                'T30供货天数', 'T90供货天数', '估算供货天数',
-               '历史单件费用', '历史已收总费用']
+               '历史单件费用', '历史已收总费用', '清仓']
 
 def fmt_table(sub_df, extra_cols=None):
     if sub_df.empty: return sub_df
@@ -742,7 +769,7 @@ def _render_calc_detail(sku_row, logistics_by_sku, avg_transit_map):
     # 提取数据
     sku = sku_row['SKU']
     dr = float(sku_row['日均销量']) if sku_row['日均销量'] != '-' else 0
-    stk = int(sku_row['可售库存']) + int(sku_row['入库接收中'])
+    stk = int(sku_row['可用总库存'])
     t30v = sku_row['_t30n'] if '_t30n' in sku_row.index else 0
     t90v = sku_row['_t90n'] if '_t90n' in sku_row.index else 0
     size_tier = sku_row.get('尺寸分段', '') or ''
@@ -803,8 +830,9 @@ def _render_calc_detail(sku_row, logistics_by_sku, avg_transit_map):
     lines.append(f'| SKU | {sku} | |')
     lines.append(f'| 产品名 | {sku_row.get("产品名", "")} | |')
     lines.append(f'| 可售库存 | {int(sku_row["可售库存"])} 件 | 亚马逊仓库可售 |')
+    lines.append(f'| 转运中 | {int(sku_row.get("转运中", 0) or 0)} 件 | 已到亚马逊，FC间转运中 |')
     lines.append(f'| 入库接收中 | {sku_row.get("入库接收中", 0)} 件 | 在途已到货已接收 |')
-    lines.append(f'| 可用总库存 | {stk} 件 | 可售+接收 |')
+    lines.append(f'| 可用总库存 | {stk} 件 | 可售+转运中+接收 |')
     lines.append(f'| 日均销量 | {dr} 件/天 | 30天日均 |')
     lines.append(f'| 初始T30 | {t30v} 天 | 短期供货天数 |')
     lines.append(f'| 初始T90 | {t90v} 天 | 长期供货天数 |')
@@ -926,7 +954,7 @@ def _render_fee_sim(df_skus, key_prefix):
         batch = []
         for _, r in df_skus.iterrows():
             dr = float(r['日均销量']) if r['日均销量'] != '-' else 0
-            stk = int(r['可售库存']) + int(r['入库接收中'])
+            stk = int(r['可用总库存'])
             t90v = float(r.get('_t90n', 0)) if r.get('_t90n', 0) else 0
             raw_sc = r['建议控销日均数量']
             sc = float(raw_sc) if raw_sc not in ('-', 0, '0') else dr
@@ -945,7 +973,7 @@ def _render_fee_sim(df_skus, key_prefix):
             fm = {'不操作': s1, '仅控销': s2, '仅新增补货': s3, '控销+补货': s4}
             best = min(fm, key=fm.get)
             batch.append({'SKU': r['SKU'], '产品名': r['产品名'], '负责人': r['负责人'],
-                '库存': int(r['可售库存']), '日销': dr, '保守补货': sr,
+                '库存': int(r['可用总库存']), '日销': dr, '保守补货': sr,
                 '安全补货': safe_sr, '不操作': round(s1, 2),
                 '仅控销': round(s2, 2), '控销日均': round(sc, 1),
                 '仅新增补货': round(s3, 2),
@@ -1038,7 +1066,7 @@ def _render_fee_sim(df_skus, key_prefix):
             df_skus.apply(lambda r: f"{r['SKU']} - {r['产品名']}", axis=1), key=f'fs_{key_prefix}')
         sel = df_skus[df_skus.apply(lambda r: f"{r['SKU']} - {r['产品名']}" == sel_sku, axis=1)].iloc[0]
         dr = float(sel['日均销量']) if sel['日均销量'] != '-' else 0
-        stk = int(sel['可售库存']) + int(sel['入库接收中'])
+        stk = int(sel['可用总库存'])
         t90v_s3 = float(sel.get('_t90n', 0)) if sel.get('_t90n', 0) else 0
         sc = float(sel['建议控销日均数量']) if sel['建议控销日均数量'] != '-' else dr
         sr = int(sel['保守补货']) if sel['保守补货'] != '-' else 0
@@ -1095,6 +1123,19 @@ def _render_fee_sim(df_skus, key_prefix):
 df_tier2_worsening = df_tier2[df_tier2['_恶化']].copy()
 df_tier2_improving = df_tier2[~df_tier2['_恶化']].copy()
 
+# ===== 清仓产品排最后（即将恶化/即将改善/前瞻预警三个tab共用） =====
+def _sort_clearance_last(df_sku):
+    """非清仓产品在前，清仓产品排最后，保持原有相对顺序"""
+    if len(df_sku) == 0 or '清仓' not in df_sku.columns:
+        return df_sku
+    df_sku = df_sku.copy()
+    df_sku['_清仓'] = (df_sku['清仓'] == '是').astype(int)
+    df_sku = df_sku.sort_values('_清仓', kind='stable').drop(columns=['_清仓'])
+    return df_sku
+
+df_tier2_worsening = _sort_clearance_last(df_tier2_worsening)
+df_tier2_improving = _sort_clearance_last(df_tier2_improving)
+
 # ===== 在途物流追踪渲染函数（每个Tab内可独立调用）=====
 def _render_in_transit_tracking(df_skus, label='风险'):
     """渲染在途物流追踪，只显示df_skus中的SKU"""
@@ -1142,7 +1183,7 @@ def _render_in_transit_tracking(df_skus, label='风险'):
     if skus_no_log:
         st.markdown(f"**⚠️ 需安排补货的{label}SKU（无在途，{len(skus_no_log)}个）** - 需下达新增补货订单")
         no_log_df = df_skus[df_skus['SKU'].isin(skus_no_log)]
-        st.dataframe(no_log_df[['SKU', '产品名', '可售库存', '估算供货天数']], use_container_width=True, hide_index=True)
+        st.dataframe(no_log_df[['SKU', '产品名', '可售库存', '转运中', '估算供货天数']], use_container_width=True, hide_index=True)
     if not skus_with_log and not skus_no_log:
         st.caption("当前无相关SKU")
 
@@ -1169,7 +1210,7 @@ with tab1:
         weekly_data = []
         for _, r in df_tier1.iterrows():
             dr = float(r['日均销量']) if r['日均销量'] != '-' else 0
-            stk = int(r['可售库存']) + int(r['入库接收中'])
+            stk = int(r['可用总库存'])
             t90v_t1w = float(r.get('_t90n', 0)) if r.get('_t90n', 0) else 0
             sr = int(r['保守补货']) if r['保守补货'] != '-' else 0
             size_tier = r.get('尺寸分段', '') or ''
@@ -1205,7 +1246,7 @@ with tab1:
         arr_wk_t1 = min(12, max(1, int(slow_d_t1 / 7) + 1))
         for _, r in df_tier1.iterrows():
             dr = float(r['日均销量']) if r['日均销量'] != '-' else 0
-            stk = int(r['可售库存']) + int(r['入库接收中'])
+            stk = int(r['可用总库存'])
             size_tier = r.get('尺寸分段', '') or ''
             if dr <= 0: continue
             log_info = logistics_by_sku.get(r['SKU'], {'in_transit_qty': 0})
@@ -1259,6 +1300,7 @@ with tab1:
 with tab2:
     if len(df_tier2_worsening) > 0:
         st.markdown("**🔴 高风险SKU（T30<28, T90\u226528）- 分层决策**")
+        clr_map2 = dict(zip(df_tier2_worsening['SKU'], df_tier2_worsening['清仓']))
 
         st.markdown("### 🚚 物流时效 & 运费设置")
         st.caption("时效各SKU统一，运费按产品在下方漏斗中逐个填入")
@@ -1287,7 +1329,7 @@ with tab2:
         layer1_rows = []
         for _, r in df_tier2_worsening.iterrows():
             dr = float(r['日均销量']) if r['日均销量'] != '-' else 0
-            stk = int(r['可售库存']) + int(r['入库接收中'])
+            stk = int(r['可用总库存'])
             sr = int(r['保守补货']) if r['保守补货'] != '-' else 0
             size_tier = r.get('尺寸分段', '') or ''
             if dr <= 0: continue
@@ -1347,7 +1389,7 @@ with tab2:
             gap_detail = '；'.join(gap_parts)
 
             layer1_rows.append({
-                'SKU': r['SKU'], '产品名': r['产品名'],
+                'SKU': r['SKU'], '产品名': r['产品名'], '清仓': r.get('清仓', ''),
                 '需新增补货(件)': sr_display,
                 '不操作费用': nothing_fee,
                 '跌破基准线时间': breach_display,
@@ -1378,12 +1420,13 @@ with tab2:
             # ❌排前✅排后（按含在途+补货后是否仍有缺口排序）
             df_l1['_sort'] = df_l1['含在途+补货后'].apply(lambda x: 0 if '❌' in str(x) else 1)
             df_l1 = df_l1.sort_values('_sort')
+            df_l1['清仓'] = df_l1['SKU'].map(clr_map2).fillna('')
 
             def c_l1(v):
                 if '无缺口' in str(v): return 'color: #16a34a; font-weight: 700'
                 if '仍有' in str(v): return 'color: #dc2626; font-weight: 700'
                 return ''
-            _st_df(df_l1[['SKU','产品名','需新增补货(件)','不操作费用','跌破基准线时间','新增补货费用','不操作缺口','含在途+补货后','缺口分析']],
+            _st_df(df_l1[['SKU','产品名','清仓','需新增补货(件)','不操作费用','跌破基准线时间','新增补货费用','不操作缺口','含在途+补货后','缺口分析']],
                   color_col='含在途+补货后', color_fn=c_l1, tab_id='orange')
         else:
             st.success("✅ 无任何需要慢海补货评估的产品")
@@ -1446,12 +1489,13 @@ with tab2:
 
             if l2_results:
                 df_l2 = pd.DataFrame(l2_results)
+                df_l2['清仓'] = df_l2['SKU'].map(clr_map2).fillna('')
                 def c_l2(v):
                     if '更优' in str(v) or '已覆盖' in str(v): return 'color: #16a34a; font-weight: 700'
                     if '省钱' in str(v) or '仍有' in str(v): return 'color: #e67e22; font-weight: 600'
                     return ''
                 st.markdown('**快海 vs 慢海 对比结果**')
-                _st_df(df_l2[['SKU','产品名','需新增补货(件)','慢海低库存费','快海低库存费','快海额外运费','节省低库存费','净节省','推荐','缺口']],
+                _st_df(df_l2[['SKU','产品名','清仓','需新增补货(件)','慢海低库存费','快海低库存费','快海额外运费','节省低库存费','净节省','推荐','缺口']],
                       color_col=['推荐','缺口'], color_fn=c_l2, tab_id='orange')
         else:
             st.success("✅ 无任何需要快海补货的产品（慢海已覆盖全部缺口）")
@@ -1501,6 +1545,7 @@ with tab2:
 
             if l3_results:
                 df_l3 = pd.DataFrame(l3_results)
+                df_l3['清仓'] = df_l3['SKU'].map(clr_map2).fillna('')
                 def c_l3(v):
                     if '空运' in str(v): return 'color: #2563eb; font-weight: 700'
                     if '快海' in str(v): return 'color: #e67e22; font-weight: 600'
@@ -1548,6 +1593,7 @@ with tab2:
             })
         if conclusion:
             df_conc = pd.DataFrame(conclusion)
+            df_conc['清仓'] = df_conc['SKU'].map(clr_map2).fillna('')
             def c_conc(v):
                 if '覆盖' in str(v) or '慢海' in str(v): return 'color: #16a34a; font-weight: 700'
                 if '快海' in str(v) or '⚡' in str(v): return 'color: #2563eb; font-weight: 600'
@@ -1608,7 +1654,7 @@ with tab4:
         for _, r in df_tier3.iterrows():
             t30 = r['_t30n']; t90v = r['_t90n']
             dr = float(r['日均销量']) if r['日均销量'] != '-' else 0
-            stk = int(r['可售库存']) + int(r['入库接收中'])
+            stk = int(r['可用总库存'])
             size_tier = r.get('尺寸分段', '') or ''
             if dr <= 0: continue
             in_transit = logistics_by_sku.get(r['SKU'], {'in_transit_qty': 0})['in_transit_qty']
@@ -1632,15 +1678,19 @@ with tab4:
             min_rep_t4 = 0
             if gap_week: min_rep_t4 = calc_min_replenish_to_cover(stk, dr, t90v, in_transit, deadline_week, size_tier=size_tier)
             rep_disp = f'需补{min_rep_t4}件' if min_rep_t4 > 0 else ('无需补货' if gap_week is None else '需补货')
-            data_t4.append({'SKU': r['SKU'], '产品名': r['产品名'], 'T30当前': t30,
+            if r.get('清仓', '') == '是':
+                detail_t4 = '[清仓产品] ' + detail_t4
+            data_t4.append({'SKU': r['SKU'], '产品名': r['产品名'], '清仓': r.get('清仓', ''),
+                'T30当前': t30,
                 '缺口周': f'W{gap_week}' if gap_week else '无', '最晚到货周': f'W{deadline_week}' if gap_week else '-',
                 '当前在途': in_transit, '慢海到货需': f'W{slow_weeks}', '免缺口需补': rep_disp, '状态': status_t4,
                 '测算说明': detail_t4})
         df_t4 = pd.DataFrame(data_t4)
-        # 排序：❌慢海来不及 → ⚠️慢海仅刚好赶上 → ✅慢海来得及 → ✅在途保障无缺口
+        # 排序：清仓产品整体排最后；非清仓内 按 ❌来不及→⚠️刚好→✅来得及→✅无缺口
         sort_order = {'❌ 慢海来不及': 0, '⚠️ 慢海仅刚好赶上': 1, '✅ 慢海来得及': 2, '✅ 在途保障无缺口': 3}
         df_t4['_sort'] = df_t4['状态'].map(sort_order).fillna(99)
-        df_t4 = df_t4.sort_values('_sort').drop(columns=['_sort'])
+        df_t4['_清仓'] = (df_t4['清仓'] == '是').astype(int)
+        df_t4 = df_t4.sort_values(['_清仓', '_sort'], kind='stable').drop(columns=['_sort', '_清仓'])
         def color_t4(v):
             if '无缺口' in str(v): return 'color: #16a34a; font-weight: 700'
             if '来得' in str(v): return 'color: #e67e22; font-weight: 700'
@@ -1672,7 +1722,7 @@ with tab4:
                     l1_rows = []
                     for _, r in funnel_data.iterrows():
                         dr = float(r['日均销量']) if r['日均销量'] != '-' else 0
-                        stk = int(r['可售库存']) + int(r['入库接收中'])
+                        stk = int(r['可用总库存'])
                         size_tier = r.get('尺寸分段', '') or ''
                         if dr <= 0: continue
                         in_transit = logistics_by_sku.get(r['SKU'], {'in_transit_qty': 0})['in_transit_qty']
@@ -1787,7 +1837,7 @@ with st.expander("查看全部SKU供货天数总览", expanded=False):
     ad = df_filtered.copy()
     ad['历史已收总费用'] = ad['历史已收总费用'].apply(lambda x: f"${x:.2f}" if isinstance(x, (int, float)) else x)
     ad['历史单件费用'] = ad['历史单件费用'].apply(lambda x: f"${x:.2f}" if isinstance(x, (int, float)) else x)
-    _st_df(ad[['SKU','产品名','负责人','小组','可售库存','入库接收中','日均销量','估算供货天数','紧急程度','历史单件费用','历史已收总费用']],
+    _st_df(ad[['SKU','产品名','负责人','小组','可售库存','转运中','入库接收中','日均销量','估算供货天数','紧急程度','历史单件费用','历史已收总费用']],
            color_col='紧急程度', color_fn=color_urgency)
 
 st.caption("低库存水平费测算 · 每7天更新一次数据")
