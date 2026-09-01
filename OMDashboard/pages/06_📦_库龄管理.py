@@ -486,6 +486,7 @@ if clr_rows:
         if '继续' in str(v): return 'color:#2ecc71;font-weight:700'
         if '换标' in str(v): return 'color:#2563eb;font-weight:700'
         return ''
+    df_clr['清完需(周)'] = df_clr['清完需(周)'].astype(str)  # 含'∞'的混合列统一转文本，避免渲染报错
     st.dataframe(
         df_clr[['SKU', '产品名', '超龄件数', '可售', '日均销量', '清完需(周)',
                 '继续消耗', '移仓换标', '清仓回款', '推荐方案']]

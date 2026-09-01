@@ -303,7 +303,7 @@ def _off_pct(base, deal):
 
 # ===== 表格列定义 =====
 BASE_COLS = ['产品名', 'ASIN', 'SKU', '评分', 'List price', 'Was price', 'VRP',
-             '30天低价', '60天低价', 'T30 OPS']
+             '30天低价', '5%off T30', '60天低价', 'T30 OPS']
 CALC_COLS = ['XX%off List price', 'XX%off Was price', 'XX%off VRP',
              '最终deal price', 'deal毛利率', 'deal折扣%', '判断结果']
 ALL_COLS = BASE_COLS + CALC_COLS
@@ -342,12 +342,13 @@ with st.container(border=True):
                         '翻倍', value=3.0, min_value=1.0, max_value=20.0, step=0.5, format='%.1f',
                         key=f'c_{col_name}', label_visibility='collapsed')
                 elif col_name == 'deal开始日':
-                    calc_pcts[col_name] = st.number_input(
-                        '开始日', value=0, min_value=0, max_value=60, step=1,
+                    calc_pcts[col_name] = st.date_input(
+                        '开始日期', value=datetime.now().date(),
+                        min_value=datetime.now().date(),
                         key=f'c_{col_name}', label_visibility='collapsed')
                 elif col_name == 'deal期间到货':
                     calc_pcts[col_name] = st.number_input(
-                        '到货', value=0, min_value=0, step=10,
+                        '兜底到货', value=0, min_value=0, step=10,
                         key=f'c_{col_name}', label_visibility='collapsed')
                 elif col_name in PCT_COLS:
                     calc_pcts[col_name] = st.number_input(
@@ -363,8 +364,12 @@ with st.container(border=True):
 
 # ===== 构建数据表 =====
 deal_days = int(calc_pcts.get('deal天数') or 7)
-deal_start = int(calc_pcts.get('deal开始日') or 0)
-inbound_qty = int(calc_pcts.get('deal期间到货') or 0)  # 全局兜底：deal 期间预计到货量
+_sel_start = calc_pcts.get('deal开始日')
+try:
+    deal_start = max(0, (_sel_start - datetime.now().date()).days) if _sel_start else 0
+except Exception:
+    deal_start = 0
+inbound_qty = int(calc_pcts.get('deal期间到货') or 0)  # 兜底到货：无物流批次时的全局默认值
 
 # deal 期间到货（按SKU）：库存预警物流表中落在 [开始日, 开始日+天数] 窗口内的批次合计；无批次用全局参数
 _win_from = datetime.now().date() + timedelta(days=deal_start)
@@ -434,8 +439,10 @@ for k, pinfo in prod_keys.items():
     cand_list = list_price * (1 - pct_list / 100.0) if (list_price > 0 and pct_list > 0) else None
     cand_was = was_price * (1 - pct_was / 100.0) if (was_price > 0 and pct_was > 0) else None
     cand_vrp = vrp * (1 - pct_vrp / 100.0) if (vrp > 0 and pct_vrp > 0) else None
-    # 最终deal价 = 候选价 + 30/60天低价 的最低价
-    candidates = [x for x in [cand_list, cand_was, cand_vrp, t30_low, t60_low] if x and x > 0]
+    t30_95 = round(t30_low * 0.95, 2) if t30_low else None  # 5%off T30 = 30天低价×95%
+    # 最终deal价 = min(List原价, Was原价, VRP原价, 三档XX%off折扣价, 5%offT30, 30天低价, 60天低价)
+    candidates = [x for x in [list_price, was_price, vrp, cand_list, cand_was, cand_vrp,
+                              t30_95, t30_low, t60_low] if x and x > 0]
     deal_price = min(candidates) if candidates else None
 
     deal_margin = calc_margin(deal_price, cost_raw)
@@ -480,6 +487,7 @@ for k, pinfo in prod_keys.items():
         'Was price': was_price if was_price else None,
         'VRP': vrp if vrp else None,
         '30天低价': t30_low if t30_low else None,
+        '5%off T30': t30_95,
         '60天低价': t60_low if t60_low else None,
         'T30 OPS': ops30 if ops30 else None,
         '可售库存': stock_qty,
@@ -573,7 +581,7 @@ df_f1 = df_f1.sort_values('_pass').drop(columns='_pass')
 
 def _fmt_disp(d):
     d = d.copy()
-    for c in ['List price', 'Was price', 'VRP', '30天低价', '60天低价',
+    for c in ['List price', 'Was price', 'VRP', '30天低价', '5%off T30', '60天低价',
               'XX%off List price', 'XX%off Was price', 'XX%off VRP', '最终deal price']:
         d[c] = d[c].apply(lambda x: f'${x:.2f}' if pd.notna(x) else '-')
     for c in ['deal毛利率', 'deal折扣%']:
@@ -602,7 +610,8 @@ with tab1:
         edited1 = st.data_editor(
             disp1[ALL_COLS + ['运营判断']], use_container_width=True, hide_index=True,
             disabled=edit_cols1, key='dotd_ed1',
-            column_config={'运营判断': st.column_config.CheckboxColumn('运营判断')})
+            column_config={'运营判断': st.column_config.CheckboxColumn('运营判断'),
+                           '产品名': st.column_config.TextColumn('产品名', pinned=True)})
         l1_skus = set(edited1[edited1['运营判断']]['SKU'].tolist())
         checked_ops = float(df[df['SKU'].isin(l1_skus)]['T30 OPS'].sum()) if l1_skus else 0.0
         st.caption(f"运营判断通过：{len(l1_skus)} 个 · 勾选产品T30销售额合计 ${checked_ops:,.0f} → 流入第二层")
@@ -641,12 +650,13 @@ with tab2:
     st.caption(f"第一层运营判断通过 {len(df_l1)} 个，进入库存量测算。"
                f"deal所需库存量 = 日均销量 × 单日翻倍数({mult:.1f}) × {deal_days}天；"
                f"『最终deal库存量』默认=所需量，可人工校正；库存充足按库存预警的消耗衔接测算："
-               f"可售+期间到货 − 开始前消耗(日均×{deal_start}天) − deal期间总需求，全程不为负=充足。"
+               f"可售+期间到货 − 开始前消耗({_win_from:%m-%d}前) − deal期间总需求，全程不为负=充足。"
                f"{src_txt}。尚未有库存记录时显示『待补充』。")
     with st.expander("📖 库存测算计算逻辑", expanded=False):
         st.markdown(f"""
 - **可售库存/日均销量**：优先联动「库存预警」数据源（FBA库存表可售库存；日均=max(7天销量÷7, 30天销量÷30)），无该SKU记录才回退 DOTD 上传表
-- **deal期间到货**：按 SKU 取库存预警物流表在 [开始日+{deal_start}天, +{deal_start + deal_days}天] 窗口内的批次合计；无批次时用全局参数（{inbound_qty}件）
+- **deal开始日**：选日期后自动换算成"距今天数"（{deal_start}天）参与计算；deal期间 = {_win_from:%m-%d} ~ {_win_to:%m-%d}
+- **deal期间到货**：按 SKU 取库存预警物流表在 {_win_from:%m-%d}~{_win_to:%m-%d} 窗口内的批次合计（已联动）；**只有物流表里没排到该窗口批次**的 SKU，才用上面的「兜底到货」参数（{inbound_qty}件）代替
 - **deal所需库存量** = 日均销量 × 单日翻倍数({mult:.1f}) × deal天数({deal_days}) → deal 期间总需求
 - **最终deal库存量** = 默认等于所需量，运营可人工校正（可直接编辑该列）
 - **deal额外需求** = 最终deal库存量 − deal天数 × 原始日均（deal 期间比正常多卖的量）
@@ -697,6 +707,7 @@ with tab2:
             disabled=disabled2, key='dotd_ed2',
             column_config={
                 '运营判断': st.column_config.CheckboxColumn('运营判断'),
+                '产品名': st.column_config.TextColumn('产品名', pinned=True),
                 '最终deal库存量': st.column_config.NumberColumn('最终deal库存量(校正)', format='%d', step=10),
                 '可售库存': st.column_config.NumberColumn('可售库存', format='%d'),
                 '日均销量': st.column_config.NumberColumn('日均销量', format='%.1f'),
@@ -734,7 +745,8 @@ with tab3:
     st.markdown(f"**🚀 最终提报清单（{SITE} · {len(df_final)}个产品）**")
     if len(df_final) > 0:
         disp3 = _fmt_disp(df_final)
-        st.dataframe(disp3[ALL_COLS], use_container_width=True, hide_index=True)
+        st.dataframe(disp3[ALL_COLS], use_container_width=True, hide_index=True,
+                     column_config={'产品名': st.column_config.TextColumn('产品名', pinned=True)})
         # 导出用原始数值（页面显示是格式化文本，Excel 里可继续计算）
         buf3 = io.BytesIO()
         with pd.ExcelWriter(buf3, engine='openpyxl') as writer:
@@ -751,6 +763,6 @@ def _pct_txt(name, pct):
 st.caption("数据来源=上传的《DOTD活动筛选表-XX.xlsx》（基础信息/成本利润表/ASIN负责人/评论评分/销售业务报告）"
            f"{' + 联动库存预警板块数据源（每周更新）' if HAS_LOW else ''}；"
            f"候选deal价：{_pct_txt('List price', pct_list)}、{_pct_txt('Was price', pct_was)}、{_pct_txt('VRP', pct_vrp)}；"
-           "最终deal价 = min(已填折扣的候选价, 30天低价, 60天低价)；毛利率=(价格−采购−国际头程−FBA配送费−佣金)÷价格，佣金=到手价×成本表佣金率；"
+           "最终deal价 = min(List原价, Was原价, VRP原价, 三档XX%off折扣价, 5%offT30, 30/60天低价)；毛利率=(价格−采购−国际头程−FBA配送费−佣金)÷价格，佣金=到手价×成本表佣金率；"
            "T30 OPS=业务报告过去30天销售额；第二层库存测算：deal所需库存量=日均×单日翻倍数×deal天数，额外需求=最终deal量−天数×日均，"
-           f"库存充足=联动库存预警消耗衔接（可售+期间到货−开始前消耗−deal期间总需求，全程不为负；翻倍数{mult:.1f}、{deal_days}天、开始日{deal_start}天、期间到货{inbound_qty}件，均可调）。")
+           f"库存充足=联动库存预警消耗衔接（可售+期间到货−开始前消耗−deal期间总需求，全程不为负；翻倍数{mult:.1f}、{deal_days}天、开始日{_win_from:%m-%d}、兜底到货{inbound_qty}件，均可调）。")
